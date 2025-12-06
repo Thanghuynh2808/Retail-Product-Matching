@@ -18,12 +18,13 @@ from typing import Dict, List, Tuple
 import sys
 import os
 
-# Add parent directory to path to import LightGlueOptimized
+# Add parent directory to path to import modules
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 
 from src.utils import load_model
-from main import parse_args, detect_and_match_optimized
+from src.core import detect_and_match_optimized
+from main import parse_args
 
 # Setup logging
 logging.basicConfig(
