@@ -27,14 +27,21 @@ def detect_and_match_optimized(test_image_path, support_db, yolo_model, dinov3_p
 		logger.warning("Both alpha and beta are zero, using default 0.3/0.7")
 		alpha_norm, beta_norm = 0.3, 0.7
 
+	# I/O Load timing
+	io_load_start = time.time()
 	img = cv2.imread(test_image_path)
+	timing_info['io_load'] = time.time() - io_load_start
+	
 	if img is None:
 		logger.error(f"Failed to load image from {test_image_path}")
 		return None, None, [], None, time.time() - start_time, timing_info
 	annotated_img = img.copy()
 
+	# YOLO Detection timing
+	yolo_start = time.time()
 	try:
 		results = yolo_model(str(test_image_path), conf=conf_threshold, iou=iou_threshold, verbose=False)[0]
+		timing_info['yolo'] = time.time() - yolo_start
 	except Exception as e:
 		logger.error(f"YOLO detection failed: {e}")
 		return img, annotated_img, [], None, time.time() - start_time, timing_info
@@ -46,7 +53,8 @@ def detect_and_match_optimized(test_image_path, support_db, yolo_model, dinov3_p
 	boxes = results.boxes.xyxy.cpu().numpy()
 	logger.info(f"Found {len(boxes)} detections")
 
-	# 2. Extract Crops
+	# Preprocessing timing
+	prep_start = time.time()
 	crops_clahe = []
 	valid_boxes = []
 	for box in boxes:
@@ -57,16 +65,22 @@ def detect_and_match_optimized(test_image_path, support_db, yolo_model, dinov3_p
 		if crop.size > 0:
 			crops_clahe.append(apply_clahe(crop))
 			valid_boxes.append((x1, y1, x2, y2))
+	timing_info['preprocessing'] = time.time() - prep_start
 
 	if not crops_clahe:
 		return img, annotated_img, [], results, time.time() - start_time, timing_info
 
-	# 3. Extract Query Features (DINO + SuperPoint)
+	# DINO Feature Extraction timing
+	dino_start = time.time()
 	query_dino = batch_extract_dino_features(crops_clahe, dinov3_processor, dinov3_model, device, batch_size)
+	timing_info['dino'] = time.time() - dino_start
+	
 	if query_dino is None:
 		logger.error("Failed to extract DINO features")
 		return img, annotated_img, [], results, time.time() - start_time, timing_info
 
+	# SuperPoint Feature Extraction timing
+	sp_start = time.time()
 	query_sp = []
 	sp_in_name = sp_session.get_inputs()[0].name
 	for idx, crop in enumerate(crops_clahe):
@@ -85,10 +99,15 @@ def detect_and_match_optimized(test_image_path, support_db, yolo_model, dinov3_p
 		else:
 			logger.warning(f"Preprocessing failed for crop {idx}")
 			query_sp.append(None)
+	timing_info['superpoint'] = time.time() - sp_start
 
-	# 4. Matrix Matching (DINO)
+	# Matrix Matching timing
+	matrix_start = time.time()
 	candidates_per_query = matrix_matching(query_dino, support_db, top_k, dino_threshold)
+	timing_info['matrix_matching'] = time.time() - matrix_start
 
+	# LightGlue Verification timing
+	lg_start = time.time()
 	total_verifications = 0
 	all_matches = []
 
@@ -175,5 +194,10 @@ def detect_and_match_optimized(test_image_path, support_db, yolo_model, dinov3_p
 
 			logger.info(f"Det {i}: Unknown (No confident match)")
 
+	timing_info['lightglue'] = time.time() - lg_start
+	timing_info['total_verifications'] = total_verifications
+	timing_info['num_detections'] = len(boxes)
+	timing_info['num_matches'] = len(all_matches)
+	
 	total_time = time.time() - start_time
-	return img, annotated_img, all_matches, results, total_time, {}
+	return img, annotated_img, all_matches, results, total_time, timing_info
